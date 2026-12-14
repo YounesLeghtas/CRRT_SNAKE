@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRRT snake simulator</title>
+<meta name="claude:search" content="An interactive engineering simulator of a 10-servo lateral undulation snake robot with an ESP32, a PCA9685 servo driver, a 2S battery and two DC-DC converters. You drive the snake on different floors and change the battery voltage and capacity, converter voltages, servo model and gait, and see speed, current, voltage sag, runtime left, brownouts, fuse trips and servo heat live. It looks like a robotics test bench with a top-down arena, oscilloscope traces and a live power-flow schematic.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering test bench for one robot, precise and calm, loud only when something fails
+   IDEA the robot's own ground station: arena camera, scope traces, power schematic, bench supply knobs
+   PICTURE the snake itself, drawn module by module from the real parts, crawling on the chosen floor
+   COLOUR steel panel ground, black ink, white panels; blue = servo side, orange = logic side, alarm red only for faults
+   TYPE Inter Tight for figures and titles, Inter for text
+   LAYOUT laptop: arena + scopes left, readouts + tabbed controls right, schematic and joints below; phone: title, arena, sticky readout bar, controls */
+:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--panel:light-dark(#ffffff,#1f2428);--ink:light-dark(#0d0f11,#eef1f3);--mute:light-dark(#4b545d,#9ca6af);--line:light-dark(#b8c0c7,#353c42);--soft:light-dark(#eef1f4,#272d32);--red:light-dark(#e8251a,#ff4d40);--amber:light-dark(#a86200,#ffb22e);--blue:light-dark(#1f56e0,#77a2ff);--orange:light-dark(#d05600,#ff8f45);--strip:light-dark(#0d0f11,#0b0d0f)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;letter-spacing:-.02em;margin:0;line-height:1.08}
+h1{font-size:clamp(26px,3.2vw,38px);font-weight:700;text-wrap:balance}
+h2{font-size:20px;font-weight:600}
+button,select,input{font:inherit;color:inherit}
+.top{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:end;justify-content:space-between;padding:18px max(2.4vw,16px) 14px;background:var(--strip);color:#eef1f3}
+.top p{margin:6px 0 0;color:#a9b3bc;font-size:14px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.bar label{font-size:13px;color:#a9b3bc}
+.top select{background:#22272c;border:1px solid #3a4248;border-radius:8px;padding:9px 10px;min-height:44px;font-size:15px;color:#eef1f3;max-width:100%}
+.tbtn{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid #3a4248;background:#22272c;color:#eef1f3;cursor:pointer;font-weight:600}
+.tbtn:hover{background:#2c3238}
+.tbtn[aria-pressed=true]{background:#eef1f3;color:#0d0f11;border-color:#eef1f3}
+.clock{font:600 15px "Inter Tight",sans-serif;font-variant-numeric:tabular-nums;color:#eef1f3;padding:0 6px;white-space:nowrap}
+.wrap{padding:16px max(2.4vw,16px) 40px;display:grid;gap:16px}
+.main{display:grid;gap:16px;grid-template-columns:minmax(0,1fr) 400px;grid-template-rows:auto 1fr;align-items:start}
+.main>.side{grid-column:2;grid-row:1/3}.main>.scopes{grid-column:1;grid-row:2}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+.arena{position:relative;height:clamp(380px,60vh,620px);border-radius:12px;overflow:hidden;background:#cfcac0;border:1px solid var(--line);touch-action:none}
+.arena canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.hud{position:absolute;left:12px;top:12px;display:flex;flex-wrap:wrap;gap:6px;max-width:calc(100% - 24px);pointer-events:none}
+.chip{background:rgba(13,15,17,.82);color:#fff;border-radius:7px;padding:5px 9px;font:600 13px "Inter Tight",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
+.chip small{font:500 12px Inter,sans-serif;color:#b9c2ca;margin-right:5px}
+.state{position:absolute;right:12px;top:12px;border-radius:7px;padding:6px 10px;font:700 13px "Inter Tight",sans-serif;background:#0d0f11;color:#fff;display:flex;gap:7px;align-items:center}
+.state i{width:9px;height:9px;border-radius:50%;background:#9be3ff;display:block}
+.state.warn{background:#ffb22e;color:#0d0f11}.state.warn i{background:#0d0f11}
+.state.fault{background:#e8251a;color:#fff}.state.fault i{background:#fff;animation:blink .6s steps(2) infinite}
+@keyframes blink{50%{opacity:0}}
+.zoom{position:absolute;left:12px;bottom:12px;display:flex;gap:6px}
+.zoom button{width:44px;height:44px;border-radius:9px;border:0;background:rgba(13,15,17,.82);color:#fff;font:600 20px "Inter Tight",sans-serif;cursor:pointer}
+.pad{position:absolute;right:12px;bottom:12px;display:grid;grid-template-columns:repeat(3,52px);grid-template-rows:repeat(3,52px);gap:4px}
+.pad button{border:0;border-radius:10px;background:rgba(13,15,17,.78);color:#fff;cursor:pointer;display:grid;place-items:center;touch-action:none;-webkit-user-select:none;user-select:none}
+.pad button svg{width:22px;height:22px;fill:currentColor}
+.pad button.on{background:#fff;color:#0d0f11;box-shadow:0 0 0 2px #0d0f11}
+.pad .stop{background:rgba(232,37,26,.9)}
+.pad .u{grid-area:1/2}.pad .l{grid-area:2/1}.pad .stop{grid-area:2/2}.pad .r{grid-area:2/3}.pad .d{grid-area:3/2}
+.keys{font-size:13px;color:var(--mute);margin:8px 2px 0}
+.scopes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.scope h3{font-size:15px;font-weight:600;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline}
+.lg{font:500 13px Inter,sans-serif;color:var(--mute);display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.lg b{width:14px;height:3px;border-radius:2px;display:inline-block}
+.fig{position:relative;height:210px;margin-top:8px}
+.fig canvas{position:absolute;inset:0;width:100%;height:100%}
+.big{font:700 clamp(40px,5vw,56px)/1 "Inter Tight",sans-serif;letter-spacing:-.03em;font-variant-numeric:tabular-nums;margin:6px 0 4px;white-space:nowrap}
+.sub{color:var(--mute);font-size:14px;margin:0}
+.soc{height:10px;border-radius:5px;background:var(--soft);margin:12px 0 4px;overflow:hidden}
+.soc i{display:block;height:100%;background:var(--ink);width:50%;transition:width .3s}
+.cap{margin-top:12px}.caph{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--mute)}.fig.sm{height:120px;margin-top:4px}
+.figs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 10px;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+.figs div{font-size:13px;color:var(--mute)}
+.figs b{display:block;font:600 21px/1.15 "Inter Tight",sans-serif;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.figs .s b{color:var(--blue)}.figs .o b{color:var(--orange)}
+.alerts{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:6px}
+.alerts li{border-radius:8px;padding:7px 10px;font-size:14px;line-height:1.35;background:var(--soft);display:flex;gap:8px}
+.alerts li::before{content:"";flex:none;width:8px;height:8px;border-radius:50%;margin-top:6px;background:var(--ink)}
+.alerts .warn{background:color-mix(in srgb,var(--amber) 16%,var(--panel))}.alerts .warn::before{background:var(--amber)}
+.alerts .fault{background:color-mix(in srgb,var(--red) 16%,var(--panel))}.alerts .fault::before{background:var(--red)}
+.fix{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.btn{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--soft);cursor:pointer;font-weight:600}
+.btn:hover{border-color:var(--ink)}
+.btn.hot{background:var(--red);border-color:var(--red);color:#fff}
+.tabs{display:flex;gap:4px;margin:-4px -4px 14px;overflow-x:auto;scrollbar-width:none}
+.tabs button{flex:none;min-height:40px;padding:0 12px;border-radius:8px;border:0;background:none;cursor:pointer;font-weight:600;color:var(--mute)}
+.tabs button[aria-selected=true]{background:var(--ink);color:var(--panel)}
+.tab{display:none;gap:14px}
+.tab.on{display:grid}
+.row{display:grid;gap:6px}
+.row .h{display:flex;justify-content:space-between;gap:10px;font-size:14px;font-weight:500}
+.row .h output{font:600 15px "Inter Tight",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
+.row small{color:var(--mute);font-size:13px;line-height:1.35}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:28px;background:none;margin:0;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--ink) var(--p,50%),var(--soft) var(--p,50%));border:1px solid var(--line)}
+input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--ink) var(--p,50%),var(--soft) var(--p,50%));border:1px solid var(--line)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:var(--panel);border:2px solid var(--ink);margin-top:-9px}
+input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:var(--panel);border:2px solid var(--ink)}
+input[type=range]:focus-visible{outline:2px solid var(--blue);outline-offset:2px;border-radius:4px}
+.seg{display:flex;flex-wrap:wrap;gap:4px;background:var(--soft);border-radius:9px;padding:3px}
+.seg button{flex:1 1 auto;min-height:40px;border:0;border-radius:7px;background:none;cursor:pointer;font-weight:600;font-size:14px;padding:0 8px;color:var(--mute)}
+.seg button[aria-pressed=true]{background:var(--panel);color:var(--ink);box-shadow:0 1px 0 var(--line),0 0 0 1px var(--line)}
+.spec{width:100%;border-collapse:collapse;font-size:13px}
+.spec th,.spec td{padding:5px 4px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+.spec th:first-child,.spec td:first-child{text-align:left;white-space:normal}
+.spec thead th{color:var(--mute);font-weight:500}
+.under{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:16px;align-items:start}
+.scroll{overflow-x:auto}
+#sch{display:block;min-width:900px;width:100%;height:auto}
+#sch text{font-family:Inter,sans-serif;fill:var(--ink)}
+#sch .t{font:600 14px "Inter Tight",sans-serif}
+#sch .v{font-size:13px;fill:var(--mute)}
+#sch .blk{fill:var(--soft);stroke:var(--line);stroke-width:1.5}
+#sch .blk.warn{stroke:var(--amber);stroke-width:2.5}
+#sch .blk.fault{stroke:var(--red);stroke-width:3}
+#sch .w{fill:none;stroke-linecap:round}
+#sch .flow{fill:none;stroke-dasharray:2 12;stroke-linecap:round;stroke:#fff;opacity:.85}
+.joints{display:grid;gap:4px;margin-top:10px}
+.jr{display:grid;grid-template-columns:34px minmax(0,1.3fr) minmax(0,1fr) 52px 48px;gap:10px;align-items:center;font-size:13px;font-variant-numeric:tabular-nums}
+.jr.hd{color:var(--mute);font-size:12px}
+.jr span:nth-child(n+4){text-align:right;white-space:nowrap}
+.ang{position:relative;height:14px;background:var(--soft);border-radius:3px}
+.ang::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;background:var(--line)}
+.ang i{position:absolute;top:2px;bottom:2px;border-radius:2px;background:var(--blue)}
+.ang b{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--ink)}
+.ld{height:14px;background:var(--soft);border-radius:3px;overflow:hidden}
+.ld i{display:block;height:100%;background:var(--ink)}
+.ld i.w{background:var(--amber)}.ld i.f{background:var(--red)}
+.log{list-style:none;margin:10px 0 0;padding:0;max-height:260px;overflow:auto;font-size:13px}
+.log li{display:grid;grid-template-columns:58px minmax(0,1fr);gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}
+.log time{color:var(--mute);font-variant-numeric:tabular-nums}
+.log .warn{color:var(--amber)}.log .fault{color:var(--red);font-weight:600}
+details{margin-top:4px}
+summary{cursor:pointer;font-weight:600;min-height:32px}
+.notes{font-size:14px;color:var(--mute);columns:2 320px;column-gap:28px}
+.notes p{margin:0 0 10px;break-inside:avoid}
+.notes b{color:var(--ink)}
+.sticky{display:none}.swipe{display:none}
+.kc{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media(max-width:1100px){.main{grid-template-columns:minmax(0,1fr) 360px}.under{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:860px){.main{grid-template-columns:minmax(0,1fr)}.main>.side,.main>.scopes{grid-column:auto;grid-row:auto}.side{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}}
+@media(max-width:640px){.side{grid-template-columns:minmax(0,1fr)}.scopes{grid-template-columns:minmax(0,1fr)}.arena{height:380px}.pad{grid-template-columns:repeat(3,46px);grid-template-rows:repeat(3,46px)}.figs b{font-size:18px}
+.sticky{display:flex;position:sticky;top:0;z-index:5;gap:14px;justify-content:space-between;background:var(--strip);color:#eef1f3;padding:8px 16px;font:600 14px "Inter Tight",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap;overflow-x:auto}
+.swipe{display:inline}.sticky span{flex:none}.sticky span small{font:500 12px Inter,sans-serif;color:#a9b3bc;margin-right:4px}}
+@media(prefers-reduced-motion:reduce){.state.fault i{animation:none}}
+</style>
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>CRRT snake simulator</h1>
+    <p>10 servos, lateral undulation, ESP32 + PCA9685, live battery and converter model</p>
+  </div>
+  <div class="bar">
+    <label for="preset">Scenario</label>
+    <select id="preset"></select>
+    <button class="tbtn" id="play" aria-pressed="false">Pause</button>
+    <span class="bar" role="group" aria-label="Time warp" id="warp"></span>
+    <span class="clock" id="clock">00:00:00</span>
+    <button class="tbtn" id="reset">Reset</button>
+  </div>
+</header>
+<div class="sticky" id="sticky" aria-hidden="true"></div>
+<main class="wrap">
+  <section class="main">
+    <div>
+      <div class="arena" id="arena">
+        <canvas id="cv" aria-label="Top view of the snake robot crawling on the floor"></canvas>
+        <div class="hud" id="hud"></div>
+        <div class="state" id="state"><i></i><span>Booting</span></div>
+        <div class="zoom"><button id="zo" aria-label="Zoom out">−</button><button id="zi" aria-label="Zoom in">+</button></div>
+        <div class="pad" id="pad">
+          <button class="u" data-d="f" aria-label="Forward"><svg viewBox="0 0 24 24"><path d="M12 4l8 10h-5v6H9v-6H4z"/></svg></button>
+          <button class="l" data-t="-1" aria-label="Turn left (hold)"><svg viewBox="0 0 24 24"><path d="M4 12l10-8v5h6v6h-6v5z"/></svg></button>
+          <button class="stop" data-d="s" aria-label="Stop"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
+          <button class="r" data-t="1" aria-label="Turn right (hold)"><svg viewBox="0 0 24 24"><path d="M20 12l-10 8v-5H4V9h6V4z"/></svg></button>
+          <button class="d" data-d="b" aria-label="Reverse"><svg viewBox="0 0 24 24"><path d="M12 20L4 10h5V4h6v6h5z"/></svg></button>
+        </div>
+      </div>
+      <p class="keys">Arrow keys or WASD: up drives forward, down reverses, hold left or right to turn, space stops. Scroll or the − + buttons zoom.</p>
+</div>
+    </div>
+    <div class="side">
+      <div class="pane">
+        <h2>Runtime left</h2>
+        <div class="big" id="rt">–</div>
+        <p class="sub" id="rtsub">at this gait, until the firmware stops the snake</p>
+        <div class="soc"><i id="socbar"></i></div>
+        <p class="sub" id="rtfull"></p>
+        <div class="cap"><div class="caph"><span>Runtime vs capacity, same power</span><span id="capnote" style="white-space:nowrap"></span></div><div class="fig sm"><canvas id="capc" aria-label="Runtime against battery capacity"></canvas></div></div>
+        <div class="figs">
+          <div>Battery<b id="fVb">–</b></div>
+          <div>Battery current<b id="fIb">–</b></div>
+          <div>Power<b id="fP">–</b></div>
+          <div class="s">Servo rail<b id="fVs">–</b></div>
+          <div class="o">Logic rail<b id="fVl">–</b></div>
+          <div>Speed<b id="fSp">–</b></div>
+        </div>
+        <ul class="alerts" id="alerts"></ul>
+        <div class="fix" id="fix"></div>
+      </div>
+      <div class="pane">
+        <div class="tabs" role="tablist" id="tabs"></div>
+        <div id="ctrls"></div>
+      </div>
+    </div>
+    <div class="scopes">
+        <div class="pane scope"><h3>Voltages <span class="lg"><b style="background:var(--ink)"></b>Battery</span><span class="lg"><b style="background:var(--blue)"></b>Servo rail</span><span class="lg"><b style="background:var(--orange)"></b>Logic rail</span></h3><div class="fig"><canvas id="scV"></canvas></div></div>
+        <div class="pane scope"><h3>Currents <span class="lg"><b style="background:var(--ink)"></b>Battery</span><span class="lg"><b style="background:var(--blue)"></b>Servos</span><span class="lg"><b style="background:var(--orange)"></b>ESP32 ×10</span></h3><div class="fig"><canvas id="scI"></canvas></div></div>
+        </section>
+
+  <section class="pane">
+    <h2>Power flow</h2>
+    <p class="sub">Wire thickness and the moving dashes follow the real current. Blocks turn amber on a warning and red on a fault.<span class="swipe"> Swipe sideways to see the whole circuit.</span></p>
+    <div class="scroll"><svg id="sch" viewBox="0 0 1060 330" role="img" aria-label="Live power schematic"></svg></div>
+  </section>
+
+  <section class="under">
+    <div class="pane">
+      <h2>Servos, joint by joint</h2>
+      <p class="sub">Joint 1 is next to the head. The dark tick is the angle the firmware asks for, the blue bar is where the servo really is.</p>
+      <div class="joints" id="joints"></div>
+    </div>
+    <div class="pane">
+      <h2>Event log</h2>
+      <ol class="log" id="log"></ol>
+    </div>
+  </section>
+
+  <section class="pane">
+    <details>
+      <summary>How the model works</summary>
+      <div class="notes">
+        <p><b>Motion.</b> The snake is 11 rigid links (head plus 10 modules) with their real masses and inertia, on passive wheels that roll easily forward and grip sideways, with friction set by the floor. Every 4 ms the simulator solves the full equations of motion of the body, so forward speed, turning, side slip and the inertia of the swinging tail all come out of the physics. That is why speed stops growing above about 1.2 Hz: the servos run out of torque and speed.</p>
+        <p><b>Gait.</b> Joint k follows amplitude × sin(phase − k × 360° × waves / 10) + turn offset, like the firmware in config.h. Forward sends the wave from head to tail, reverse sends it back. Start, stop and turns are eased with the ramp time.</p>
+        <p><b>Servos.</b> Each servo is a DC motor behind a gearbox with its rotor inertia. It follows the firmware angle until the torque it needs passes what the motor can give at that speed (stall torque × (1 − speed ÷ no-load speed)), then it lags and the wave gets smaller. Stall torque, speed and stall current scale with the rail voltage. Current = holding current + I²R copper loss + back-EMF power, so a weak or slow servo draws more current for the same work.</p>
+        <p><b>Converters.</b> The servo buck and the LM2596 hold their set voltage until the battery gets too close (dropout) or the load passes their current limit, then the output sags. Efficiency falls at light and heavy load. The ESP32 board makes 3.3 V with its AMS1117, which needs about 1.1 V of headroom.</p>
+        <p><b>Battery.</b> Open-circuit voltage follows a real LiPo or Li-ion discharge curve, minus the internal resistance of the cells, connector, fuse and switch. The firmware reads it through the resistor divider, warns, then stops the wave, like your design.</p>
+        <p><b>Faults.</b> The 3.3 V rail below about 2.8 V resets the ESP32 (brownout) and the app link drops. The fuse heats with I² and blows on long overloads. Servo temperature uses a simple thermal mass. Time warp speeds up battery drain and heating only; the motion stays real time.</p>
+        <p><b>Accuracy.</b> These are engineering estimates from datasheets and your power study. Real speed is usually lower (servo gear play, wheel scrub, cables), and real current depends on your floor. Measure the current on your first test and compare.</p>
+      </div>
+    </details>
+  </section>
+  <span class="kc" id="cInk" style="color:var(--ink)"></span><span class="kc" id="cBlue" style="color:var(--blue)"></span><span class="kc" id="cOr" style="color:var(--orange)"></span><span class="kc" id="cLine" style="color:var(--line)"></span><span class="kc" id="cMute" style="color:var(--mute)"></span><span class="kc" id="cRed" style="color:var(--red)"></span><span class="kc" id="cAmb" style="color:var(--amber)"></span><span class="kc" id="cPan" style="color:var(--panel)"></span>
+</main>
+<script>
+{
+const $=id=>document.getElementById(id);
+const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+const DEG=Math.PI/180,G=9.81,KGCM=0.0980665,TAU=Math.PI*2;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+/* ---------- parts data ---------- */
+const SERVOS={
+  ds3225:{name:'DS3225MG',jr:0.004,tq:26,spd:0.15,is:2.55,vr:6,vmin:4.8,vmax:6.8,hold:0.03,mass:0.060,range:60},
+  mg996r:{name:'MG996R genuine',jr:0.003,tq:11,spd:0.14,is:2.5,vr:6,vmin:4.8,vmax:7.2,hold:0.06,mass:0.055,range:54},
+  mgcopy:{name:'MG996R copy',jr:0.003,tq:8.5,spd:0.18,is:2.2,vr:6,vmin:4.8,vmax:6.6,hold:0.12,mass:0.050,range:54}
+};
+const SERVO_SETS={ds3225:'DS3225MG ×10',mixed:'Mixed: DS3225MG on joints 3–6',mg996r:'MG996R genuine ×10',mgcopy:'MG996R copy ×10'};
+const servoOf=k=>S.servo==='mixed'?(k>=2&&k<=5?SERVOS.ds3225:SERVOS.mg996r):SERVOS[S.servo];
+const FLOORS={tiles:{n:'Tiles',mt:0.08,mn:0.32},wood:{n:'Wood',mt:0.09,mn:0.40},concrete:{n:'Concrete',mt:0.11,mn:0.55},carpet:{n:'Carpet',mt:0.20,mn:0.60}};
+const MCU={esp32:{n:'ESP32 DevKit V1',base:0.12,spike:0.36,bod:2.8,div:4.03,adcMax:3.1,pin:'GPIO34'},esp8266:{n:'NodeMCU ESP8266',base:0.08,spike:0.28,bod:2.55,div:8.8,adcMax:1.0,pin:'A0'}};
+const OCV={lipo:[[0,3.27],[.05,3.61],[.1,3.69],[.2,3.73],[.3,3.77],[.4,3.80],[.5,3.84],[.6,3.87],[.7,3.92],[.8,3.98],[.9,4.06],[1,4.2]],
+           liion:[[0,3.0],[.05,3.3],[.1,3.45],[.2,3.55],[.3,3.62],[.4,3.68],[.5,3.74],[.6,3.81],[.7,3.89],[.8,3.97],[.9,4.07],[1,4.2]]};
+const ocv=(soc,ch)=>{const t=OCV[ch];soc=clamp(soc,0,1);for(let i=1;i<t.length;i++)if(soc<=t[i][0]){const a=t[i-1],b=t[i];return a[1]+(b[1]-a[1])*(soc-a[0])/(b[0]-a[0]);}return 4.2;};
+const socAt=(v,ch)=>{const t=OCV[ch];if(v<=t[0][1])return 0;for(let i=1;i<t.length;i++)if(v<=t[i][1]){const a=t[i-1],b=t[i];return a[0]+(b[0]-a[0])*(v-a[1])/(b[1]-a[1]);}return 1;};
+const perCell=ch=>ch==='lipo'?{w:3.5,s:3.3}:{w:3.4,s:3.15};
+
+/* ---------- settings + presets ---------- */
+const BASE={chem:'lipo',cells:2,cap:5000,crate:25,soc0:100,warnV:7.0,stopV:6.6,fuse:15,servoSrc:'buck',vServo:6.0,iLim:20,vLogic:5.0,mcu:'esp32',servo:'ds3225',amp:40,freq:1.0,waves:1.0,turn:12,ramp:0.8,floor:'tiles'};
+const PRESETS=[
+  ['My build: 2S 5000 mAh, DS3225MG',{}],
+  ['Battery option: 2S LiPo 4000 mAh',{cap:4000}],
+  ['Battery option: 2S2P 18650, 8000 mAh',{chem:'liion',cap:8000,warnV:6.8,stopV:6.3}],
+  ['MG996R servos, gentle firmware',{servo:'mg996r',amp:35,freq:0.9}],
+  ['Mixed servos, carpet (hard case)',{servo:'mixed',floor:'carpet'}],
+  ['Stress test: copies, carpet, fast',{servo:'mgcopy',floor:'carpet',amp:55,freq:1.6}],
+  ['Original flipper-snake wiring (servos on LM2596)',{servoSrc:'shared',vLogic:5.5,mcu:'esp8266',cap:2200,crate:20}],
+  ['Mistake: 1S battery',{cells:1,warnV:3.5,stopV:3.3}],
+  ['3S LiPo 4000 mAh',{cells:3,cap:4000,warnV:10.5,stopV:9.9}],
+  ['Servo buck set too high (7.4 V)',{vServo:7.4}]
+];
+let S={...BASE};
+
+/* ---------- simulation state ---------- */
+const N=11,NJ=10,ND=3+NJ,LEN=[0.20,...Array(NJ).fill(0.105)];
+const sim={};
+const th=new Float64Array(N),cx=new Float64Array(N),cy=new Float64Array(N),bx=new Float64Array(N),by=new Float64Array(N),mass=new Float64Array(N),inert=new Float64Array(N);
+const Jx=Array.from({length:N},()=>new Float64Array(ND)),Jy=Array.from({length:N},()=>new Float64Array(ND)),Hh=Array.from({length:N},()=>new Float64Array(ND));
+const AM=Array.from({length:ND},()=>new Float64Array(ND)),bv=new Float64Array(ND);
+const des=new Float64Array(NJ),tsA=new Float64Array(NJ),wnA=new Float64Array(NJ),sat=new Uint8Array(NJ),Qs=new Float64Array(NJ);
+let drive=0,turn=0,paused=false,warp=1;
+function pack(){
+  const ah=S.cap/1000;
+  if(S.chem==='lipo')return{R:S.cells*(0.003+0.6/(S.crate*ah)),imax:S.crate*ah,mass:S.cells*3.7*ah/150+0.02,label:`${S.cells}S LiPo ${S.cap} mAh ${S.crate}C`,p:1};
+  const p=Math.max(1,Math.round(S.cap/3000));
+  return{R:S.cells*0.035/p,imax:20,mass:S.cells*p*0.047+0.03,label:`${S.cells}S${p}P 18650 ${S.cap} mAh`,p};
+}
+function resetSim(keepPose){
+  Object.assign(sim,{t:0,soc:S.soc0/100,phi:0,env:0,bias:0,lastDir:1,boot:0.8,fuseHeat:0,fSlow:0,fFast:0,fuse:false,bms:false,lvc:false,flat:false,collapse:false,
+    vbat:S.cells*4.2,ibat:0,vs:S.vServo,vsv:S.vServo,is:0,vl:S.vLogic,il:0.12,v33:3.3,iesp:0.12,pin:0,pAvg:0,pinst:0,lvcT:0,vmeas:S.cells*4,
+    dist:0,speed:0,vcx:0,vcy:0,iAvg:0,turnRate:0,hdPrev:undefined,buckLim:false,lmLim:false,dropS:false,dropL:false,stallN:0,trail:[],trailT:0});
+  if(!keepPose||!sim.q){sim.nx=0.55;sim.ny=0;sim.th0=0;sim.q=new Float64Array(NJ);sim.qd=new Float64Array(NJ);sim.tau=new Float64Array(NJ);sim.qt=new Float64Array(NJ);sim.isv=new Float64Array(NJ);sim.im=new Float64Array(NJ);sim.stall=new Uint8Array(NJ);sim.V=new Float64Array(ND);sim.vox=new Float64Array(N);sim.voy=new Float64Array(N);sim.om=new Float64Array(N);sim.cam=null;}
+  sim.temp=new Float64Array(NJ).fill(25);sim.stT=new Float64Array(NJ);sim.sat=new Uint8Array(NJ);
+  drive=0;turn=0;events.length=0;active.clear();renderLog();log('ok','Power on. ESP32 booting, WiFi access point starting.');
+}
+function updMass(){const p=pack();mass[0]=0.42+p.mass;for(let i=1;i<N;i++)mass[i]=servoOf(i-1).mass+0.065;for(let i=0;i<N;i++)inert[i]=mass[i]*(LEN[i]**2+(i?0.062:0.092)**2)/12;}
+
+/* ---------- physics: planar multibody, wheels with anisotropic Coulomb friction,
+   implicit (backward Euler) velocities, servos as torque-limited DC motors ---------- */
+function kin(){
+  let ax=sim.nx,ay=sim.ny,a=sim.th0;
+  for(let i=0;i<N;i++){th[i]=a;const c=Math.cos(a),s=Math.sin(a);cx[i]=ax-c*LEN[i]/2;cy[i]=ay-s*LEN[i]/2;bx[i]=ax-c*LEN[i];by[i]=ay-s*LEN[i];ax=bx[i];ay=by[i];if(i<N-1)a+=sim.q[i];}
+}
+function jac(){
+  for(let i=0;i<N;i++){const jx=Jx[i],jy=Jy[i],h=Hh[i];jx.fill(0);jy.fill(0);h.fill(0);jx[0]=1;jy[1]=1;jx[2]=-(cy[i]-sim.ny);jy[2]=cx[i]-sim.nx;h[2]=1;
+    for(let k=0;k<i;k++){jx[3+k]=-(cy[i]-by[k]);jy[3+k]=cx[i]-bx[k];h[3+k]=1;}}
+}
+function solveN(A,b,n){
+  const M=[];for(let i=0;i<n;i++){M.push(A[i].slice(0,n));M[i].push(b[i]);}
+  for(let c=0;c<n;c++){let p=c;for(let r=c+1;r<n;r++)if(Math.abs(M[r][c])>Math.abs(M[p][c]))p=r;const t=M[c];M[c]=M[p];M[p]=t;const d=M[c][c];if(Math.abs(d)<1e-12)continue;
+    for(let r=c+1;r<n;r++){const f=M[r][c]/d;if(f)for(let k=c;k<=n;k++)M[r][k]-=f*M[c][k];}}
+  const x=new Array(n).fill(0);for(let r=n-1;r>=0;r--){let s=M[r][n];for(let k=r+1;k<n;k++)s-=M[r][k]*x[k];x[r]=Math.abs(M[r][r])<1e-12?0:s/M[r][r];}return x;
+}
+function body(dt){
+  const F=FLOORS[S.floor],Vold=sim.V,Vg=Float64Array.from(Vold);
+  kin();jac();
+  for(let k=0;k<NJ;k++)Vg[3+k]=des[k];
+  for(let it=0;it<3;it++){
+    for(let r=0;r<ND;r++){AM[r].fill(0);bv[r]=0;}
+    for(let i=0;i<N;i++){
+      const tx=Math.cos(th[i]),ty=Math.sin(th[i]),Nn=mass[i]*G,jx=Jx[i],jy=Jy[i],h=Hh[i];
+      let vx=0,vy=0;for(let d=0;d<ND;d++){vx+=jx[d]*Vg[d];vy+=jy[d]*Vg[d];}
+      const vt=vx*tx+vy*ty,vn=-vx*ty+vy*tx,wt=F.mt*Nn/Math.sqrt(vt*vt+9e-6),wn=F.mn*Nn/Math.sqrt(vn*vn+9e-4),md=mass[i]/dt,Id=inert[i]/dt;
+      const k11=wt*tx*tx+wn*ty*ty+md,k12=(wt-wn)*tx*ty,k22=wt*ty*ty+wn*tx*tx+md;
+      for(let r=0;r<ND;r++){const ar=k11*jx[r]+k12*jy[r],br=k12*jx[r]+k22*jy[r],hr=Id*h[r];if(!ar&&!br&&!hr)continue;const Ar=AM[r];
+        for(let c=0;c<ND;c++)Ar[c]+=ar*jx[c]+br*jy[c]+hr*h[c];
+        bv[r]+=md*(jx[r]*sim.vox[i]+jy[r]*sim.voy[i])+hr*sim.om[i];}
+    }
+    for(let k=0;k<NJ;k++){const jr=servoOf(k).jr/dt;AM[3+k][3+k]+=jr;bv[3+k]+=jr*Vold[3+k];}
+    // servos follow their command until the torque they need passes what the motor can give at this speed
+    sat.fill(0);
+    for(let pass=0;pass<4;pass++){
+      const Fi=[0,1,2];for(let k=0;k<NJ;k++)if(sat[k])Fi.push(3+k);
+      const nF=Fi.length,AF=[],bF=[];
+      for(const r of Fi){AF.push(Fi.map(c=>AM[r][c]));let rhs=bv[r]+(r>=3?Qs[r-3]:0);for(let k=0;k<NJ;k++)if(!sat[k])rhs-=AM[r][3+k]*des[k];bF.push(rhs);}
+      const xF=solveN(AF,bF,nF);
+      for(let k=0;k<NJ;k++)if(!sat[k])Vg[3+k]=des[k];
+      Fi.forEach((r,j)=>Vg[r]=xF[j]);
+      let more=false;
+      for(let k=0;k<NJ;k++){if(sat[k])continue;const r=3+k;let tq=-bv[r];const Ar=AM[r];for(let c=0;c<ND;c++)tq+=Ar[c]*Vg[c];
+        const mot=Math.max(0,Vold[r]*Math.sign(tq)),lim=tsA[k]*Math.max(0.05,1-mot/wnA[k]);
+        if(Math.abs(tq)>lim){sat[k]=1;Qs[k]=Math.sign(tq)*lim;more=true;}else Qs[k]=tq;}
+      if(!more)break;
+    }
+  }
+  sim.V=Vg;
+  let mx=0,my=0,mt=0;
+  for(let i=0;i<N;i++){let vx=0,vy=0,o=0;const jx=Jx[i],jy=Jy[i],h=Hh[i];for(let d=0;d<ND;d++){vx+=jx[d]*Vg[d];vy+=jy[d]*Vg[d];o+=h[d]*Vg[d];}sim.vox[i]=vx;sim.voy[i]=vy;sim.om[i]=o;mx+=vx*mass[i];my+=vy*mass[i];mt+=mass[i];}
+  sim.vcx=mx/mt;sim.vcy=my/mt;
+  sim.nx+=Vg[0]*dt;sim.ny+=Vg[1]*dt;sim.th0+=Vg[2]*dt;
+  for(let k=0;k<NJ;k++){sim.qd[k]=Vg[3+k];sim.q[k]+=Vg[3+k]*dt;sim.tau[k]=Qs[k];}
+}
+
+/* ---------- one time step ---------- */
+function step(dt){
+  const P=pack(),M=MCU[S.mcu],ch=S.chem,wdt=dt*warp;
+  const powered=!sim.fuse&&!sim.bms&&!sim.flat;
+  const alive=powered&&sim.boot<=0;
+  const running=alive&&!sim.lvc;
+  // command shaping (firmware easing)
+  const cmd=running?drive:0;
+  if(cmd)sim.lastDir=cmd;
+  const kr=1-Math.exp(-dt/Math.max(0.05,S.ramp/3));
+  sim.env+=((cmd?1:0)-sim.env)*kr;
+  sim.bias+=((running?-turn*S.turn*DEG:0)-sim.bias)*kr;
+  if(sim.env>0.002)sim.phi+=TAU*S.freq*sim.lastDir*dt;
+  const beta=S.waves*TAU/NJ;
+  // servo commands and limits at the present rail voltage
+  const servoOK=powered&&sim.vsv>3.8,drv=servoOK&&alive,V=Math.max(0,sim.vsv);
+  for(let k=0;k<NJ;k++){
+    const sv=servoOf(k),sc=V/sv.vr;
+    const tgt=alive?clamp(sim.env*S.amp*DEG*Math.sin(sim.phi-k*beta)+sim.bias,-sv.range*DEG,sv.range*DEG):sim.qt[k];
+    sim.qt[k]=tgt;
+    if(drv){const wn=(Math.PI/3)/sv.spd*sc,e=tgt-sim.q[k];wnA[k]=wn;tsA[k]=sv.tq*KGCM*sc;des[k]=Math.abs(e)<0.003?0:clamp(e/0.035,-wn,wn);}
+    else{des[k]=0;tsA[k]=1e9;wnA[k]=1;}
+  }
+  body(dt);
+  {let hsum=0;for(let i=0;i<N;i++)hsum+=th[i];hsum/=N;if(sim.hdPrev===undefined)sim.hdPrev=hsum;sim.turnRate+=((hsum-sim.hdPrev)/dt-sim.turnRate)*(1-Math.exp(-dt/1.5));sim.hdPrev=hsum;}
+  // servo currents: copper loss + back-EMF power, plus electronics and gear friction
+  let Iserv=0;sim.stallN=0;
+  for(let k=0;k<NJ;k++){
+    const sv=servoOf(k),wr=(Math.PI/3)/sv.spd,R=sv.vr/sv.is,ke=sv.vr/wr,T=Math.abs(sim.tau[k]),qd=sim.qd[k];
+    let I=powered?0.004:0,Im=0;
+    if(drv){Im=Math.min(sv.is*V/sv.vr,sv.is*T/(sv.tq*KGCM));const Pw=Im*Im*R+Math.max(0,Im*ke*qd*Math.sign(sim.tau[k]));I=(V>0.5?Pw/V:0)+sv.hold+0.15*Math.abs(qd)/wr;
+      sim.stT[k]=(sat[k]&&Math.abs(qd)<0.3*wnA[k]&&Math.abs(sim.qt[k]-sim.q[k])>0.05)?sim.stT[k]+dt:Math.max(0,sim.stT[k]-dt*0.5);sim.stall[k]=sim.stT[k]>0.25?1:0;sim.sat[k]=sat[k];}
+    else{sim.stall[k]=0;sim.stT[k]=0;sim.sat[k]=0;}
+    sim.isv[k]=I;sim.im[k]=Im;Iserv+=I;sim.stallN+=sim.stall[k];
+    sim.temp[k]+=(Im*Im*R*0.9+0.04-(sim.temp[k]-25)/22)/28*wdt;
+    if(sim.temp[k]>140)sim.temp[k]=140;
+  }
+  // logic load (WiFi bursts)
+  let Iesp=alive||sim.boot>0?M.base+(Math.random()<0.07?M.spike:0):0;
+  if(!powered)Iesp=0;
+  // converters
+  const OCVv=S.cells*ocv(sim.soc,ch),Rp=P.R+0.018,Rbus=0.03,vin=sim.vbat;
+  const kc=1-Math.exp(-dt/0.03),kl=1-Math.exp(-dt/0.006);let Pin=0;sim.buckLim=false;sim.lmLim=false;sim.dropS=false;sim.dropL=false;
+  if(powered){
+    if(S.servoSrc==='buck'){
+      let vs=S.vServo;const vmax=vin-(0.25+0.05*Iserv);if(vmax<vs){vs=vmax;sim.dropS=true;}
+      if(Iserv>S.iLim){vs*=S.iLim/Iserv;sim.buckLim=true;}
+      vs=Math.max(0,vs);sim.vs+=(vs-sim.vs)*kc;vs=sim.vs;sim.is=Iserv;
+      Pin+=vs*Iserv+0.25+0.1*Iserv*Iserv/ (S.iLim/20);
+      let vl=S.vLogic;const lmax=vin-(1.0+0.5*Iesp);if(lmax<vl){vl=lmax;sim.dropL=true;}
+      vl=Math.max(0,vl);sim.vl+=(vl-sim.vl)*kl;vl=sim.vl;sim.il=Iesp;
+      Pin+=vl*Iesp+0.12+0.35*Iesp+0.3*Iesp*Iesp;
+      sim.vsv=Math.max(0,vs-Iserv*Rbus);
+    }else{
+      const It=Iserv+Iesp;let vl=S.vLogic;const lmax=vin-(1.0+0.5*It);if(lmax<vl){vl=lmax;sim.dropL=true;}
+      if(It>3){vl*=Math.pow(3/It,1.5);sim.lmLim=true;}
+      vl=Math.max(0,vl);sim.vl+=(vl-sim.vl)*kc;vl=sim.vl;sim.vs=vl;sim.is=Iserv;sim.il=Iesp;
+      Pin+=vl*It+0.12+0.35*It+0.3*It*It;
+      sim.vsv=Math.max(0,vl-Iserv*Rbus);
+    }
+    Pin+=0.01;
+    const disc=OCVv*OCVv-4*Rp*Pin;
+    if(disc<0){sim.vbat=OCVv/2;sim.collapse=true;}else{sim.vbat=(OCVv+Math.sqrt(disc))/2;sim.collapse=false;}
+    sim.ibat=Pin/sim.vbat;
+  }else{sim.vbat=OCVv;sim.ibat=0;sim.vs=0;sim.vsv=0;sim.vl=0;sim.is=0;sim.il=0;Pin=0;}
+  sim.pinst=Pin;sim.iesp=Iesp;
+  const vEsp=S.servoSrc==='shared'?sim.vl-0.02:sim.vl;
+  sim.v33=powered?clamp(vEsp-(1.0+0.3*Iesp),0,3.3):0;
+  // battery drain
+  sim.soc=Math.max(0,sim.soc-sim.ibat*wdt/(S.cap/1000*3600));
+  sim.t+=wdt;
+  // fuse (real time, I^2 t) and BMS
+  if(powered){const Ir=S.fuse,i2=sim.ibat*sim.ibat;sim.fSlow+=(i2-sim.fSlow)*(1-Math.exp(-dt/20));sim.fFast+=(i2-sim.fFast)*(1-Math.exp(-dt/0.25));sim.fuseHeat=Math.max(sim.fSlow/(2.1*Ir*Ir),sim.fFast/(7.8*Ir*Ir));if(sim.fuseHeat>1){sim.fuse=true;log('fault',`Fuse ${S.fuse} A blew: battery current stayed above its rating.`);drive=0;}
+    if(S.chem==='liion'&&sim.ibat>P.imax){sim.bms=true;log('fault',`BMS cut the pack: current ${sim.ibat.toFixed(1)} A over its ${P.imax} A limit.`);drive=0;}}
+  // brownout / boot
+  if(powered&&sim.v33<M.bod){if(sim.boot<=0){log('fault',`Brownout: 3.3 V rail fell to ${sim.v33.toFixed(2)} V, ${M.n} reset. App link lost.`);drive=0;turn=0;sim.env=0;}sim.boot=0.9;}
+  else if(sim.boot>0&&powered){sim.boot-=dt;if(sim.boot<=0){log('ok','Firmware running, WiFi up, PCA9685 at 50 Hz. Servos centred.');}}
+  // firmware battery monitor through the divider
+  const vread=Math.min(sim.vbat,M.adcMax*M.div);
+  sim.vmeas+=(vread-sim.vmeas)*(1-Math.exp(-dt/0.6));
+  if(alive&&!sim.lvc){if(sim.vmeas<S.stopV){sim.lvcT+=dt;if(sim.lvcT>2){sim.lvc=true;drive=0;log('fault',`Low-voltage stop: battery read ${sim.vmeas.toFixed(2)} V < ${S.stopV.toFixed(2)} V. Wave stopped.`);}}else sim.lvcT=0;}
+  if(OCVv/S.cells<(ch==='lipo'?3.0:2.8)&&!sim.flat){sim.flat=true;drive=0;log('fault','Battery flat. Recharge it.');}
+  // averaged figures
+  const ka=1-Math.exp(-dt/(4/Math.sqrt(warp)));sim.pAvg+=(Pin-sim.pAvg)*ka;sim.iAvg+=(sim.ibat-sim.iAvg)*(1-Math.exp(-dt/0.7));
+  const sp=Math.hypot(sim.vcx,sim.vcy);sim.speed+=(sp-sim.speed)*(1-Math.exp(-dt/0.8));sim.dist+=sp*wdt;
+  sim.trailT+=dt;if(sim.trailT>0.05){sim.trailT=0;sim.trail.push(sim.nx,sim.ny);if(sim.trail.length>3000)sim.trail.splice(0,2);}
+}
+
+/* ---------- runtime estimate ---------- */
+function energyWh(from,to){const ch=S.chem;let e=0;const n=40;if(from<=to)return 0;for(let i=0;i<n;i++){const s=to+(from-to)*(i+0.5)/n;e+=ocv(s,ch);}return e/n*(from-to)*S.cells*S.cap/1000;}
+function cutSoc(I){const P=pack();return socAt((S.stopV+I*(P.R+0.018))/S.cells,S.chem);}
+function holdPower(){let i=0;for(let k=0;k<NJ;k++)i+=servoOf(k).hold;const ie=MCU[S.mcu].base;return S.vServo*i/0.75+S.vLogic*ie/0.78+0.3;}
+const fmtT=h=>{if(!isFinite(h)||h>99)return'> 99 h';const m=Math.round(h*60);if(m<1)return Math.max(0,Math.round(h*3600))+' s';return m>=60?`${Math.floor(m/60)} h ${String(m%60).padStart(2,'0')} min`:`${m} min`;};
+
+/* ---------- alerts + events ---------- */
+const events=[],active=new Set();
+function log(lvl,msg){events.unshift({t:sim.t||0,lvl,msg});if(events.length>60)events.pop();renderLog();}
+const clk=t=>{t=Math.floor(t);return`${String(Math.floor(t/3600)).padStart(2,'0')}:${String(Math.floor(t/60)%60).padStart(2,'0')}:${String(t%60).padStart(2,'0')}`;};
+function renderLog(){$('log').innerHTML=events.map(e=>`<li><time>${clk(e.t).slice(e.t<3600?3:0)}</time><span class="${e.lvl}">${esc(e.msg)}</span></li>`).join('');}
+function alerts(){
+  const A=[],P=pack(),M=MCU[S.mcu];
+  const maxSv=Math.min(...Array.from({length:NJ},(_,k)=>servoOf(k).vmax));
+  if(sim.fuse)A.push(['fault','fuse',`Fuse blown (${S.fuse} A). Everything is off.`]);
+  if(sim.bms)A.push(['fault','bms','Battery BMS tripped on over-current.']);
+  if(sim.flat)A.push(['fault','flat','Battery flat.']);
+  if(sim.lvc&&!sim.flat)A.push(['fault','lvc',`Firmware low-voltage stop at ${S.stopV.toFixed(2)} V.`]);
+  if(sim.boot>0&&!sim.fuse&&!sim.bms&&!sim.flat&&sim.t>1)A.push(['fault','boot',`${M.n} rebooting after brownout.`]);
+  if(sim.collapse)A.push(['fault','col','The battery cannot deliver this power: voltage collapsed.']);
+  if(!sim.lvc&&!sim.flat&&sim.vmeas<S.warnV&&sim.vmeas>0.5)A.push(['warn','low',`Battery low: ${sim.vmeas.toFixed(2)} V, under the ${S.warnV.toFixed(1)} V warning.`]);
+  if(sim.vsv>maxSv+0.05)A.push([sim.vsv>maxSv+0.6?'fault':'warn','sov',`Servo rail ${sim.vsv.toFixed(2)} V is above the servo maximum of ${maxSv} V.`]);
+  if(sim.vsv>0.5&&sim.vsv<4.8&&!sim.fuse)A.push(['warn','suv',`Servo rail ${sim.vsv.toFixed(2)} V is under the 4.8 V servo minimum: weak and slow.`]);
+  if(sim.dropS)A.push(['warn','drs',`Battery too low for a ${S.vServo.toFixed(1)} V servo rail: the buck is in dropout.`]);
+  if(sim.buckLim)A.push(['warn','bl',`Servo buck at its ${S.iLim} A current limit: rail sags.`]);
+  if(sim.lmLim)A.push(['fault','lml','LM2596 overloaded (over 3 A): servos and ESP share one weak rail.']);
+  if(sim.dropL&&sim.vl<4.4)A.push(['warn','drl','LM2596 cannot reach its set voltage: battery too low.']);
+  if(S.servoSrc==='buck'&&sim.vl>0&&sim.vl<4.4&&!sim.dropL)A.push(['warn','vin',`Logic rail ${sim.vl.toFixed(2)} V is too low for the board's 3.3 V regulator.`]);
+  if((sim.vl-3.3)*sim.iesp>0.9)A.push(['warn','ams',`Board regulator burns ${((sim.vl-3.3)*sim.iesp).toFixed(1)} W: logic rail set too high.`]);
+  if(sim.vl>12)A.push(['fault','vlh',`Logic rail ${sim.vl.toFixed(1)} V: over the AMS1117 safe input.`]);
+  if(S.cells*4.2/M.div>M.adcMax+0.05)A.push(['warn','adc',`Divider gives ${(S.cells*4.2/M.div).toFixed(2)} V on ${M.pin} with a full ${S.cells}S pack: over range, the reading clips.`]);
+  if(S.chem==='lipo'&&sim.ibat>P.imax)A.push(['warn','crate',`Battery current ${sim.ibat.toFixed(1)} A is over its ${P.imax.toFixed(0)} A rating (${S.crate}C).`]);
+  if(sim.fuseHeat>0.5&&!sim.fuse)A.push(['warn','fh',`Fuse heating: ${Math.round(sim.fuseHeat*100)}% of blow point.`]);
+  if(sim.stallN)A.push(['warn','stall',`${sim.stallN} servo${sim.stallN>1?'s':''} stalled: load over the stall torque.`]);
+  const hot=Math.max(...sim.temp);if(hot>70)A.push([hot>90?'fault':'warn','hot',`Servo ${sim.temp.indexOf(hot)+1} at ${hot.toFixed(0)} °C. Gears and motor wear fast above 70 °C.`]);
+  const keys=new Set(A.map(a=>a[1]));
+  for(const a of A)if(!active.has(a[1])&&!['fuse','bms','flat','lvc','boot','stall'].includes(a[1]))log(a[0],a[2]);
+  if(keys.has('stall')&&!active.has('stall'))log('warn',A.find(a=>a[1]==='stall')[2]);
+  active.clear();keys.forEach(k=>active.add(k));
+  return A;
+}
+
+/* ---------- controls ---------- */
+const TABS=[['bat','Battery'],['pow','Converters'],['srv','Servos'],['gait','Gait'],['env','Floor']];
+let tab='bat';
+const pct=(el)=>el.style.setProperty('--p',((el.value-el.min)/(el.max-el.min)*100)+'%');
+function slider(k,label,min,max,step,unit,dec,help){return`<div class="row"><div class="h"><label for="s_${k}">${label}</label><output id="o_${k}"></output></div><input type="range" id="s_${k}" data-k="${k}" data-u="${unit}" data-d="${dec}" min="${min}" max="${max}" step="${step}">${help?`<small>${help}</small>`:''}</div>`;}
+function seg(k,label,opts){return`<div class="row"><div class="h"><span>${label}</span></div><div class="seg" role="group" aria-label="${label}">${opts.map(([v,t])=>`<button type="button" data-k="${k}" data-v="${v}">${t}</button>`).join('')}</div></div>`;}
+function buildControls(){
+  const lo=(S.cells*2.8).toFixed(1),hi=(S.cells*4.0).toFixed(1);
+  const ss=S.servo==='mixed'?[SERVOS.ds3225,SERVOS.mg996r]:[SERVOS[S.servo]];
+  const H={
+    bat:seg('chem','Chemistry',[['lipo','LiPo pouch'],['liion','Li-ion 18650 pack']])+
+      seg('cells','Cells in series (voltage)',[[1,'1S 3.7 V'],[2,'2S 7.4 V'],[3,'3S 11.1 V'],[4,'4S 14.8 V']])+
+      slider('cap','Capacity',500,10000,100,' mAh',0,'Bigger packs last longer but are heavier: the head gets heavier and the servos work harder.')+
+      (S.chem==='lipo'?slider('crate','Discharge rating',10,60,5,'C',0):'<small>Li-ion pack: about 35 mΩ per cell, 20 A BMS limit.</small>')+
+      slider('soc0','Charge at start',5,100,1,' %',0)+
+      slider('warnV','Firmware warning',lo,hi,0.1,' V',2)+
+      slider('stopV','Firmware stop',lo,hi,0.1,' V',2,'The firmware stops the wave when the battery reads under this for 2 s. Your firmware: 7.0 V and 6.6 V.')+
+      seg('fuse','Main fuse',[[5,'5 A'],[10,'10 A'],[15,'15 A'],[20,'20 A'],[30,'30 A']]),
+    pow:seg('servoSrc','Servos powered from',[['buck','Own 20 A buck'],['shared','LM2596 (original)']])+
+      (S.servoSrc==='buck'?slider('vServo','Servo buck output',4.0,8.4,0.1,' V',1,'Servo spec is 4.8 to 6.8 V for the DS3225MG. Higher is stronger and faster but hotter.')+
+      slider('iLim','Servo buck current limit',5,30,1,' A',0):'<small>Servos and the board share the LM2596 like the original flipper-snake. It is rated about 3 A.</small>')+
+      slider('vLogic','LM2596 output',3.0,13,0.1,' V',1,'Feeds the board VIN. 5.0 V is right: the board needs about 4.4 V or more to make 3.3 V.')+
+      seg('mcu','Controller',[['esp32','ESP32 DevKit V1'],['esp8266','NodeMCU ESP8266']]),
+    srv:seg('servo','Servo set',Object.entries(SERVO_SETS).map(([k,v])=>[k,v.replace(' ×10','').replace('Mixed: DS3225MG on joints 3–6','Mixed')]))+
+      `<small>${esc(SERVO_SETS[S.servo])}. Values at 6.0 V.</small><table class="spec"><thead><tr><th>Servo</th><th>Stall torque</th><th>Speed</th><th>Stall current</th><th>Max V</th></tr></thead><tbody>${ss.map(s=>`<tr><td>${s.name}</td><td>${s.tq} kg·cm</td><td>${s.spd} s/60°</td><td>${s.is} A</td><td>${s.vmax} V</td></tr>`).join('')}</tbody></table>`,
+    gait:slider('amp','Amplitude',10,60,1,'°',0,'Firmware range 10 to 60°, default 40°.')+
+      slider('freq','Wave frequency',0.2,2.5,0.05,' Hz',2,'Your firmware tops out at 1.2 Hz. Above about 1.5 Hz the servos cannot keep up.')+
+      slider('waves','Waves along the body',0.5,2,0.05,'',2,'Phase between joints = 360° × waves ÷ 10.')+
+      slider('turn','Turn offset (held left or right)',0,35,1,'°',0,'Added to every joint while you hold left or right. Around 10° gives a smooth turn; 20° and more curls the body and spins it on the spot.')+
+      slider('ramp','Easing time',0.1,3,0.1,' s',1,'Soft start and stop. Short easing gives current spikes.'),
+    env:seg('floor','Floor',Object.entries(FLOORS).map(([k,f])=>[k,f.n]))+`<small>${FLOORS[S.floor].n}: wheels roll with μ ${FLOORS[S.floor].mt}, side grip μ ${FLOORS[S.floor].mn}. More side grip pushes better but loads the middle servos.</small><div class="row"><div class="h"><span>Robot</span></div><small>Head ${(mass[0]*1000).toFixed(0)} g with a ${(pack().mass*1000).toFixed(0)} g battery, 10 modules of ${(mass[5]*1000).toFixed(0)} g, about 1.25 m long. Total ${(mass.reduce((a,b)=>a+b,0)*1000).toFixed(0)} g.</small></div>`
+  };
+  $('tabs').innerHTML=TABS.map(([k,t])=>`<button role="tab" id="tb_${k}" aria-selected="${k===tab}" data-tab="${k}">${t}</button>`).join('');
+  $('ctrls').innerHTML=TABS.map(([k])=>`<div class="tab${k===tab?' on':''}" role="tabpanel">${H[k]}</div>`).join('');
+  for(const el of $('ctrls').querySelectorAll('input[type=range]')){el.value=S[el.dataset.k];outVal(el);}
+  for(const b of $('ctrls').querySelectorAll('.seg button'))b.setAttribute('aria-pressed',String(S[b.dataset.k])===b.dataset.v);
+}
+function outVal(el){$('o_'+el.dataset.k).textContent=(+el.value).toFixed(+el.dataset.d)+el.dataset.u;pct(el);}
+$('ctrls').addEventListener('input',e=>{const el=e.target;if(el.type!=='range')return;S[el.dataset.k]=+el.value;outVal(el);changed(el.dataset.k);});
+$('ctrls').addEventListener('click',e=>{const b=e.target.closest('.seg button');if(!b)return;const k=b.dataset.k;S[k]=isNaN(+b.dataset.v)?b.dataset.v:+b.dataset.v;
+  if(k==='cells'||k==='chem'){const pc=perCell(S.chem);S.warnV=+(pc.w*S.cells).toFixed(1);S.stopV=+(pc.s*S.cells).toFixed(1);resetSim(true);}
+  changed(k);buildControls();});
+$('tabs').addEventListener('click',e=>{const b=e.target.closest('[data-tab]');if(!b)return;tab=b.dataset.tab;buildControls();});
+function changed(k){updMass();if(k==='soc0'){sim.soc=S.soc0/100;sim.flat=false;sim.lvc=false;}if(k==='cap'||k==='servo')buildEnvLater();if(k==='servo')buildJoints();}
+let envT;function buildEnvLater(){clearTimeout(envT);envT=setTimeout(()=>{if(tab==='env'||tab==='srv')buildControls();},250);}
+
+$('preset').innerHTML=PRESETS.map((p,i)=>`<option value="${i}">${esc(p[0])}</option>`).join('');
+$('preset').addEventListener('change',e=>applyPreset(+e.target.value));
+function applyPreset(i){S={...BASE,...PRESETS[i][1]};updMass();resetSim(false);buildControls();buildJoints();}
+$('warp').innerHTML=[1,10,60,300].map(w=>`<button class="tbtn" data-w="${w}" aria-pressed="${w===1}">${w}×</button>`).join('');
+$('warp').addEventListener('click',e=>{const b=e.target.closest('[data-w]');if(!b)return;warp=+b.dataset.w;for(const x of $('warp').children)x.setAttribute('aria-pressed',x===b);});
+$('play').addEventListener('click',()=>{paused=!paused;$('play').textContent=paused?'Run':'Pause';$('play').setAttribute('aria-pressed',paused);});
+$('reset').addEventListener('click',()=>{resetSim(false);});
+$('fix').addEventListener('click',e=>{const a=e.target.closest('[data-fix]')?.dataset.fix;if(!a)return;
+  if(a==='fuse'){sim.fuse=false;sim.fuseHeat=0;sim.fSlow=0;sim.fFast=0;sim.boot=0.8;log('ok',`New ${S.fuse} A fuse fitted. Power back on.`);}
+  if(a==='bms'){sim.bms=false;sim.boot=0.8;log('ok','BMS reset by switching off and on.');}
+  if(a==='charge'){sim.soc=1;sim.flat=false;sim.lvc=false;sim.lvcT=0;sim.vmeas=S.cells*4.2;sim.boot=0.8;log('ok','Battery charged to 100 % and plugged back in.');}
+  if(a==='cool'){sim.temp.fill(25);log('ok','Servos left to cool down.');}});
+
+/* ---------- driving ---------- */
+function setDrive(d){drive=d;paintPad();}
+function paintPad(){for(const b of $('pad').children){const on=!!((b.dataset.d==='f'&&drive===1)||(b.dataset.d==='b'&&drive===-1)||(b.dataset.t&&+b.dataset.t===turn&&turn!==0));b.classList.toggle('on',on);}}
+$('pad').addEventListener('pointerdown',e=>{const b=e.target.closest('button');if(!b)return;e.preventDefault();
+  if(b.dataset.d)setDrive(b.dataset.d==='f'?1:b.dataset.d==='b'?-1:0);
+  if(b.dataset.t){turn=+b.dataset.t;b.setPointerCapture?.(e.pointerId);paintPad();}});
+const endTurn=e=>{const b=e.target.closest?.('button');if(b&&b.dataset.t){turn=0;paintPad();}};
+['pointerup','pointercancel','lostpointercapture'].forEach(t=>$('pad').addEventListener(t,endTurn));
+$('pad').addEventListener('keydown',e=>{const b=e.target.closest('button');if(b&&b.dataset.t&&(e.key==='Enter'||e.key===' ')){turn=+b.dataset.t;paintPad();setTimeout(()=>{turn=0;paintPad();},500);}});
+$('pad').addEventListener('click',e=>{if(e.detail===0){const b=e.target.closest('button');if(b&&b.dataset.d)setDrive(b.dataset.d==='f'?1:b.dataset.d==='b'?-1:0);}});
+const KEYS={ArrowUp:'f',w:'f',W:'f',ArrowDown:'b',s:'b',S:'b',' ':'s',ArrowLeft:-1,a:-1,A:-1,ArrowRight:1,d:1,D:1};
+addEventListener('keydown',e=>{if(e.target.closest('input,select,textarea'))return;const k=KEYS[e.key];if(k===undefined)return;e.preventDefault();if(typeof k==='string')setDrive(k==='f'?1:k==='b'?-1:0);else{turn=k;paintPad();}});
+addEventListener('keyup',e=>{const k=KEYS[e.key];if(typeof k==='number'&&turn===k){turn=0;paintPad();}});
+
+/* ---------- arena drawing ---------- */
+const cv=$('cv'),ctx=cv.getContext('2d');let W=0,H=0,dpr=1,zoom=1;
+const arenaRO=new ResizeObserver(()=>{dpr=Math.min(2,devicePixelRatio||1);W=cv.clientWidth;H=cv.clientHeight;cv.width=W*dpr;cv.height=H*dpr;});arenaRO.observe(cv);
+$('zi').onclick=()=>zoom=Math.min(4,zoom*1.25);$('zo').onclick=()=>zoom=Math.max(0.25,zoom/1.25);
+$('arena').addEventListener('wheel',e=>{e.preventDefault();zoom=clamp(zoom*Math.exp(-e.deltaY*0.0015),0.25,4);},{passive:false});
+function noisePat(base,dots,seed,cell){const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d');g.fillStyle=base;g.fillRect(0,0,128,128);let s=seed;const r=()=>(s=s*16807%2147483647)/2147483647;for(let i=0;i<dots.n;i++){g.fillStyle=dots.c[i%dots.c.length];g.globalAlpha=0.25+r()*0.5;const x=r()*128,y=r()*128,z=dots.s*(0.5+r());if(dots.loop){g.beginPath();g.arc(x,y,z,0,TAU);g.fill();}else g.fillRect(x,y,z,z);}const p=ctx.createPattern(c,'repeat');try{p.setTransform(new DOMMatrix([cell/128,0,0,cell/128,0,0]));}catch(e){}return p;}
+let PAT=null;function pats(){PAT={concrete:noisePat('#b4b0a8',{n:2600,c:['#8f8b84','#d2cec6','#7a766f'],s:1.4},7,0.4),carpet:noisePat('#5b6672',{n:4200,c:['#46505b','#738090','#3c444d'],s:1.6,loop:true},11,0.12)};}
+const hash=(a,b)=>{let h=(a*73856093)^(b*19349663);h=(h^(h>>>13))*1274126177;return((h^(h>>>16))>>>0)/4294967295;};
+function drawFloor(x0,y0,x1,y1,px){
+  const f=S.floor;
+  if(f==='tiles'){const T=0.3;ctx.fillStyle='#e7e3db';ctx.fillRect(x0,y0,x1-x0,y1-y0);
+    for(let i=Math.floor(x0/T);i<=x1/T;i++)for(let j=Math.floor(y0/T);j<=y1/T;j++){const h=hash(i,j);ctx.fillStyle=`hsl(40 ${10+h*6}% ${86+h*5}%)`;ctx.fillRect(i*T,j*T,T,T);}
+    ctx.strokeStyle='#bdb6aa';ctx.lineWidth=0.004;ctx.beginPath();for(let i=Math.floor(x0/T);i<=x1/T;i++){ctx.moveTo(i*T,y0);ctx.lineTo(i*T,y1);}for(let j=Math.floor(y0/T);j<=y1/T;j++){ctx.moveTo(x0,j*T);ctx.lineTo(x1,j*T);}ctx.stroke();}
+  else if(f==='wood'){const Wd=0.14,Lp=1.2;const cols=['#b9844f','#c79359','#a87443','#bf8a52'];
+    for(let j=Math.floor(y0/Wd);j<=y1/Wd;j++){const off=hash(j,3)*Lp;for(let i=Math.floor((x0-off)/Lp);i<=(x1-off)/Lp;i++){const h=hash(i,j);ctx.fillStyle=cols[Math.floor(h*4)];const x=i*Lp+off;ctx.fillRect(x,j*Wd,Lp,Wd);ctx.strokeStyle='rgba(80,45,15,.18)';ctx.lineWidth=0.002;ctx.beginPath();for(let g=1;g<4;g++){const yy=j*Wd+Wd*g/4+(hash(i,g)-.5)*0.02;ctx.moveTo(x,yy);ctx.bezierCurveTo(x+Lp*.3,yy+0.01,x+Lp*.6,yy-0.01,x+Lp,yy);}ctx.stroke();ctx.strokeStyle='rgba(60,35,10,.55)';ctx.lineWidth=0.003;ctx.strokeRect(x,j*Wd,Lp,Wd);}}}
+  else{ctx.fillStyle=PAT[f];ctx.fillRect(x0,y0,x1-x0,y1-y0);}
+}
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect?ctx.roundRect(x,y,w,h,r):ctx.rect(x,y,w,h);}
+function wheel(x,y){ctx.fillStyle='#161718';rr(x-0.021,y-0.007,0.042,0.014,0.004);ctx.fill();ctx.fillStyle='#3a3c3f';ctx.fillRect(x-0.019,y-0.005,0.038,0.002);ctx.fillStyle='#8d9196';ctx.beginPath();ctx.arc(x,y,0.003,0,TAU);ctx.fill();}
+const PLA='#f2b705',PLA_D='#b98a00',PLA_L='#ffd95a';
+function plaFill(y0,y1){const g=ctx.createLinearGradient(0,y0,0,y1);g.addColorStop(0,PLA_L);g.addColorStop(0.35,PLA);g.addColorStop(1,PLA_D);return g;}
+function drawModule(i,heat,stall,blinkOn){
+  const L=LEN[i],h=L/2;
+  // rear fork prongs
+  ctx.fillStyle=plaFill(-0.031,0.031);
+  rr(-0.045,-0.031,0.083,0.062,0.012);ctx.fill();
+  ctx.fillStyle=PLA_D;ctx.fillRect(-h,-0.026,0.012,0.01);ctx.fillRect(-h,0.016,0.012,0.01);
+  ctx.fillStyle=plaFill(-0.016,0.016);rr(0.03,-0.016,h-0.03+0.004,0.032,0.006);ctx.fill();
+  ctx.strokeStyle='rgba(90,60,0,.55)';ctx.lineWidth=0.0012;rr(-0.045,-0.031,0.083,0.062,0.012);ctx.stroke();
+  // servo
+  const hc=clamp((heat-35)/55,0,1);
+  ctx.fillStyle=`rgb(${21+hc*210},${22+hc*30},${24+hc*8})`;rr(0.006,-0.0105,0.042,0.021,0.002);ctx.fill();
+  ctx.fillStyle='rgba(255,255,255,.12)';ctx.fillRect(0.008,-0.009,0.038,0.003);
+  if(stall&&blinkOn){ctx.strokeStyle='#ff2a1a';ctx.lineWidth=0.003;rr(0.004,-0.0125,0.046,0.025,0.003);ctx.stroke();}
+  // cables
+  const cc=['#6b3b1d','#d22','#f39a12'];for(let c=0;c<3;c++){ctx.strokeStyle=cc[c];ctx.lineWidth=0.0014;ctx.beginPath();ctx.moveTo(0.006,-0.002+c*0.0016);ctx.quadraticCurveTo(-0.02,0.01+c*0.0016,-0.042,0.004+c*0.0016);ctx.stroke();}
+  // horn at the front joint
+  ctx.fillStyle='#c9ced4';ctx.beginPath();ctx.arc(h,0,0.012,0,TAU);ctx.fill();ctx.strokeStyle='#7c838b';ctx.lineWidth=0.0012;ctx.stroke();
+  ctx.fillStyle='#5c636b';ctx.beginPath();ctx.arc(h,0,0.0035,0,TAU);ctx.fill();
+  if(i===N-1){ctx.fillStyle=plaFill(-0.02,0.02);ctx.beginPath();ctx.moveTo(-0.045,-0.024);ctx.quadraticCurveTo(-0.095,0,-0.045,0.024);ctx.fill();}
+}
+function drawHead(led){
+  const L=LEN[0],h=L/2,w=0.046;
+  ctx.fillStyle=plaFill(-w,w);ctx.beginPath();ctx.moveTo(-h+0.014,-w);ctx.lineTo(h-0.045,-w);ctx.quadraticCurveTo(h+0.004,-w,h+0.004,0);ctx.quadraticCurveTo(h+0.004,w,h-0.045,w);ctx.lineTo(-h+0.014,w);ctx.closePath();ctx.fill();
+  ctx.strokeStyle='rgba(90,60,0,.55)';ctx.lineWidth=0.0012;ctx.stroke();
+  ctx.fillStyle=PLA_D;ctx.fillRect(-h,-0.026,0.014,0.01);ctx.fillRect(-h,0.016,0.014,0.01);
+  // battery
+  if(S.chem==='lipo'){const g=ctx.createLinearGradient(0,-0.032,0,0.032);g.addColorStop(0,'#3a3f46');g.addColorStop(1,'#16191d');ctx.fillStyle=g;rr(-0.085,-0.033,0.078,0.066,0.004);ctx.fill();ctx.fillStyle='#e8251a';ctx.fillRect(-0.06,-0.033,0.012,0.066);ctx.fillStyle='#d6dbe0';ctx.fillRect(-0.045,-0.012,0.03,0.024);}
+  else{const p=pack().p;for(let s=0;s<Math.min(4,S.cells*p);s++){const y=-0.031+s*(0.062/Math.min(4,S.cells*p));const hh=0.062/Math.min(4,S.cells*p)-0.002;const g=ctx.createLinearGradient(0,y,0,y+hh);g.addColorStop(0,'#3f8f5a');g.addColorStop(1,'#1d4d2d');ctx.fillStyle=g;rr(-0.085,y,0.072,hh,hh/2);ctx.fill();}}
+  // ESP32
+  ctx.fillStyle='#1b1d20';rr(0.0,-0.036,0.054,0.027,0.002);ctx.fill();ctx.fillStyle='#b7bcc2';ctx.fillRect(0.031,-0.033,0.019,0.02);ctx.fillStyle='#e5e7ea';ctx.fillRect(0.002,-0.026,0.006,0.008);
+  ctx.fillStyle=led;ctx.beginPath();ctx.arc(0.012,-0.012,0.0028,0,TAU);ctx.fill();
+  // PCA9685
+  ctx.fillStyle='#2747a8';rr(0.0,0.008,0.054,0.027,0.002);ctx.fill();ctx.fillStyle='#d9b54a';for(let p=0;p<16;p++)ctx.fillRect(0.004+p*0.003,0.029,0.0016,0.0035);ctx.fillStyle='#0e1012';ctx.fillRect(0.02,0.015,0.01,0.008);
+  // lasers
+  ctx.fillStyle='#d22';ctx.beginPath();ctx.arc(h-0.01,-0.02,0.003,0,TAU);ctx.arc(h-0.01,0.02,0.003,0,TAU);ctx.fill();
+}
+let blinkT=0;zoom=1.3;
+function draw(dt){
+  if(!W)return;blinkT+=dt;kin();
+  let mx=0,my=0;for(let i=0;i<N;i++){mx+=cx[i];my+=cy[i];}mx/=N;my/=N;
+  mx+=sim.vcx*0.6;my+=sim.vcy*0.6;if(!sim.cam)sim.cam=[mx,my];sim.cam[0]+=(mx-sim.cam[0])*Math.min(1,dt*2.5);sim.cam[1]+=(my-sim.cam[1])*Math.min(1,dt*2.5);
+  const sc=Math.min(W/1.9,H/1.25)*zoom;
+  ctx.setTransform(dpr*sc,0,0,dpr*sc,dpr*(W/2-sim.cam[0]*sc),dpr*(H/2-sim.cam[1]*sc));
+  const x0=sim.cam[0]-W/2/sc,x1=sim.cam[0]+W/2/sc,y0=sim.cam[1]-H/2/sc,y1=sim.cam[1]+H/2/sc;
+  drawFloor(x0,y0,x1,y1,sc);
+  // trail
+  const t=sim.trail;if(t.length>4){ctx.lineWidth=0.006;ctx.lineCap='round';for(let i=2;i<t.length;i+=2){ctx.strokeStyle=`rgba(31,86,224,${0.08+0.5*i/t.length})`;ctx.beginPath();ctx.moveTo(t[i-2],t[i-1]);ctx.lineTo(t[i],t[i+1]);ctx.stroke();}}
+  // shadows
+  ctx.fillStyle='rgba(0,0,0,.20)';
+  for(let i=0;i<N;i++){ctx.save();ctx.translate(cx[i]+0.007,cy[i]+0.011);ctx.rotate(th[i]);rr(-LEN[i]/2,-(i?0.034:0.05),LEN[i],i?0.068:0.1,0.02);ctx.fill();ctx.restore();}
+  // wheels
+  for(let i=0;i<N;i++){ctx.save();ctx.translate(cx[i],cy[i]);ctx.rotate(th[i]);if(i){wheel(-0.012,-0.039);wheel(-0.012,0.039);}else{wheel(-0.05,-0.053);wheel(-0.05,0.053);wheel(0.04,-0.053);wheel(0.04,0.053);}ctx.restore();}
+  // bodies, tail first so the front overlaps
+  const blinkOn=Math.floor(blinkT*4)%2===0;
+  for(let i=N-1;i>=1;i--){ctx.save();ctx.translate(cx[i],cy[i]);ctx.rotate(th[i]);drawModule(i,sim.temp[i-1],sim.stall[i-1],blinkOn);ctx.restore();}
+  const st=stateOf();const led=st[0]==='fault'?(blinkOn?'#ff2a1a':'#4a1410'):st[0]==='warn'?'#ffb22e':(sim.boot>0?(blinkOn?'#4aa3ff':'#123'):'#4aa3ff');
+  ctx.save();ctx.translate(cx[0],cy[0]);ctx.rotate(th[0]);drawHead(led);ctx.restore();
+  // scale bar
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  const m=[...[0.1,0.2,0.5,1,2]].reverse().find(v=>v*sc<Math.min(160,W*0.22))||0.1,bw=m*sc;
+  ctx.fillStyle='rgba(13,15,17,.82)';ctx.fillRect(116,H-44,bw+20,32);ctx.fillStyle='#fff';ctx.fillRect(126,H-24,bw,3);ctx.fillRect(126,H-29,2,8);ctx.fillRect(126+bw-2,H-29,2,8);
+  ctx.font='600 12px Inter,sans-serif';ctx.fillText(m<1?`${m*100} cm`:`${m} m`,128,H-31);
+}
+
+/* ---------- state + readouts ---------- */
+function stateOf(){
+  if(sim.fuse)return['fault','Fuse blown'];if(sim.bms)return['fault','BMS tripped'];if(sim.flat)return['fault','Battery flat'];if(sim.lvc)return['fault','Low-voltage stop'];
+  if(sim.boot>0)return[sim.t>1.5?'fault':'ok',sim.t>1.5?'Brownout reset':'Booting'];
+  if(sim.lmLim||sim.collapse)return['fault','Supply overloaded'];
+  if(active.size)return['warn',drive===1?'Forward, warning':drive===-1?'Reverse, warning':'Warning'];
+  return['ok',drive===1?'Driving forward':drive===-1?'Reversing':'Standing by'];
+}
+const f2=(v,d=2)=>(+v).toFixed(d);
+function readouts(){
+  const A=alerts(),st=stateOf();
+  $('state').className='state '+(st[0]==='ok'?'':st[0]);$('state').lastChild.textContent=st[1];
+  const I=sim.ibat||0,cut=cutSoc(I);const E=energyWh(sim.soc,cut),Ef=energyWh(1,cut);
+  const pa=Math.max(0.3,sim.pAvg),run=E/pa,full=Ef/pa,idle=energyWh(1,cutSoc(0.4))/holdPower();
+  const dead=sim.fuse||sim.bms||sim.flat||sim.lvc;
+  $('rt').textContent=dead?'0 min':fmtT(run);
+  $('rtsub').textContent=dead?'the snake is stopped: fix the fault below':drive?`at this gait (${f2(sim.pAvg,1)} W average), until the firmware stops at ${f2(S.stopV,1)} V`:`standing still and holding (${f2(sim.pAvg,1)} W). Drive to see the moving runtime.`;
+  $('rtfull').textContent=`Full charge at this power: ${fmtT(full)}. Holding still: ${fmtT(idle)}. Charge ${Math.round(sim.soc*100)} %.`;
+  $('socbar').style.width=(sim.soc*100)+'%';$('socbar').style.background=sim.soc<0.2?'var(--red)':'var(--ink)';
+  $('fVb').textContent=f2(sim.vbat)+' V';$('fIb').textContent=f2(sim.iAvg,1)+' A';$('fP').textContent=f2(sim.pAvg,1)+' W';
+  $('fVs').textContent=f2(sim.vsv)+' V';$('fVl').textContent=f2(sim.vl)+' V';$('fSp').textContent=f2(sim.speed*100,1)+' cm/s';
+  $('alerts').innerHTML=A.length?A.map(a=>`<li class="${a[0]}">${esc(a[2])}</li>`).join(''):`<li>All nominal. ${drive?'Snake undulating.':'Press forward to drive.'}</li>`;
+  const fx=[];if(sim.fuse)fx.push(['fuse','Replace fuse']);if(sim.bms)fx.push(['bms','Reset BMS']);if(sim.flat||sim.lvc||sim.soc<0.3)fx.push(['charge','Recharge battery']);if(Math.max(...sim.temp)>60)fx.push(['cool','Let servos cool']);
+  $('fix').innerHTML=fx.map(([k,t])=>`<button class="btn${k!=='cool'?' hot':''}" data-fix="${k}">${t}</button>`).join('');
+  const hd=((sim.th0/DEG)%360+360)%360;
+  $('hud').innerHTML=`<span class="chip"><small>Speed</small>${f2(sim.speed*100,1)} cm/s</span><span class="chip"><small>Heading</small>${hd.toFixed(0)}°</span><span class="chip"><small>Turn</small>${Math.abs(sim.turnRate)<0.06||sim.speed<0.02?'straight':(sim.turnRate<0?'left ':'right ')+(sim.speed/Math.abs(sim.turnRate)<0.15?'on the spot':'r '+f2(sim.speed/Math.abs(sim.turnRate),2)+' m')}</span><span class="chip"><small>Distance</small>${sim.dist<10?f2(sim.dist,2):f2(sim.dist,0)} m</span><span class="chip"><small>Floor</small>${FLOORS[S.floor].n}</span>`;
+  $('clock').textContent=clk(sim.t);
+  $('sticky').innerHTML=`<span><small>Runtime</small>${$('rt').textContent}</span><span><small>Battery</small>${f2(sim.vbat)} V ${Math.round(sim.soc*100)}%</span><span><small>Current</small>${f2(sim.iAvg,1)} A</span><span><small>Speed</small>${f2(sim.speed*100,0)} cm/s</span>`;
+  updJoints();updSch(A);
+}
+function buildJoints(){$('joints').innerHTML=`<div class="jr hd"><span>Joint</span><span>Angle, −60° to +60°</span><span>Load, % of stall</span><span>Current</span><span>Temp</span></div>`+Array.from({length:NJ},(_,k)=>`<div class="jr"><span title="${servoOf(k).name}">J${k+1}</span><span class="ang"><i id="ja${k}"></i><b id="jt${k}"></b></span><span class="ld"><i id="jl${k}"></i></span><span id="jc${k}"></span><span id="jT${k}"></span></div>`).join('');}
+function updJoints(){for(let k=0;k<NJ;k++){const sv=servoOf(k),a=clamp(sim.q[k]/DEG,-60,60),t=clamp(sim.qt[k]/DEG,-60,60);const ai=$('ja'+k);ai.style.left=(50+Math.min(0,a)/1.2)+'%';ai.style.width=(Math.abs(a)/1.2)+'%';$('jt'+k).style.left=`calc(${50+t/1.2}% - 1px)`;
+  const ts=sv.tq*KGCM*Math.max(0.1,sim.vsv)/sv.vr,ld=clamp(Math.abs(sim.tau[k])/ts*100,0,100);const li=$('jl'+k);li.style.width=ld+'%';li.className=sim.stall[k]||sim.sat[k]?'f':ld>50?'w':'';
+  $('jc'+k).textContent=f2(sim.isv[k],2)+' A';$('jT'+k).textContent=sim.temp[k].toFixed(0)+' °C';$('jT'+k).style.color=sim.temp[k]>70?'var(--red)':sim.temp[k]>50?'var(--amber)':'';}}
+
+/* ---------- schematic ---------- */
+function blk(id,x,y,w,h,title){return`<g><rect class="blk" id="b_${id}" x="${x}" y="${y}" width="${w}" height="${h}" rx="8"/><text class="t" x="${x+12}" y="${y+22}">${title}</text><text class="v" id="v1_${id}" x="${x+12}" y="${y+42}"></text><text class="v" id="v2_${id}" x="${x+12}" y="${y+60}"></text></g>`;}
+const WIRES={bat:'M182 160 H230',fus:'M346 160 H392',sw:'M478 160 H520 V95 H560 M520 160 V235 H560',sv:'M710 95 H760',lg:'M710 235 H760',bus:'M760 95 H790',sh:'M720 235 H740 V120 H790',esp:'M880 235 H905',div:'M478 172 H500 V300 H820 V270'};
+function buildSch(){
+  let s=`<defs><pattern id="hz" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="8" fill="var(--line)"/></pattern></defs>`;
+  for(const[k,d]of Object.entries(WIRES))s+=`<path class="w" id="w_${k}" d="${d}"/><path class="flow" id="fl_${k}" d="${d}"/>`;
+  s+=blk('bat',16,118,166,84,'Battery')+blk('fus',230,118,116,84,'XT60 + fuse')+blk('sw',392,118,86,84,'Switch')+blk('sv',560,50,150,90,'Servo buck')+blk('lg',560,190,150,90,'LM2596')+blk('esp',760,190,120,90,'ESP32')+blk('pca',905,190,140,90,'PCA9685');
+  s+=`<g id="servos">${Array.from({length:NJ},(_,k)=>`<rect id="sq${k}" x="${792+k*25}" y="70" width="21" height="50" rx="4" fill="var(--soft)" stroke="var(--line)"/><text x="${802+k*25}" y="62" text-anchor="middle" class="v" style="font-size:12px">${k+1}</text>`).join('')}<text class="t" x="792" y="146">Servo bus</text><text class="v" id="v_bus" x="792" y="166"></text></g>`;
+  s+=`<path d="M975 190 V125" stroke="var(--mute)" stroke-dasharray="3 4" fill="none"/><text class="v" x="982" y="160" style="font-size:12px">signals</text><text class="v" x="560" y="318" style="font-size:12px" id="v_div">divider to GPIO34</text>`;
+  $('sch').innerHTML=s;
+}
+let flowOff=0;
+function updSch(A){
+  const M=MCU[S.mcu],P=pack(),shared=S.servoSrc==='shared',on=!(sim.fuse||sim.bms||sim.flat);
+  const has=k=>A.find(a=>a[1]===k);
+  const set=(id,a,b)=>{$('v1_'+id).textContent=a;$('v2_'+id).textContent=b;};
+  set('bat',`${P.label.replace(/ \d+C$/,'')}`,`${f2(sim.vbat)} V · ${f2(sim.ibat,1)} A · ${Math.round(sim.soc*100)}%`);
+  set('fus',`${S.fuse} A blade`,sim.fuse?'BLOWN':`heat ${Math.round(sim.fuseHeat*100)}%`);
+  set('sw',on?'ON':'no power','15 A rated');
+  set('sv',shared?'not fitted':`set ${f2(S.vServo,1)} V, ${S.iLim} A max`,shared?'':`${f2(sim.vs)} V · ${f2(sim.is,1)} A`);
+  set('lg',`set ${f2(S.vLogic,1)} V, 3 A max`,`${f2(sim.vl)} V · ${f2(shared?sim.is+sim.il:sim.il,2)} A`);
+  $('b_esp').nextSibling.textContent=S.mcu==='esp32'?'ESP32':'ESP8266';
+  set('esp',`3V3 ${f2(sim.v33)} V`,sim.boot>0&&on?'resetting':`${Math.round(sim.iesp*1000)} mA`);
+  set('pca','10 channels, 50 Hz',sim.boot>0?'outputs off':'running');
+  $('v_bus').textContent=`${f2(sim.vsv)} V · ${f2(sim.is,1)} A total`;
+  $('v_div').textContent=`divider to ${M.pin}: firmware reads ${f2(sim.vmeas)} V`;
+  const cls=(id,c)=>$('b_'+id).setAttribute('class','blk '+(c||''));
+  cls('bat',sim.flat||sim.collapse?'fault':has('crate')||has('low')?'warn':'');cls('fus',sim.fuse?'fault':has('fh')?'warn':'');cls('sw',on?'':'fault');
+  cls('sv',shared?'':has('bl')||has('drs')?'warn':has('sov')?.[0]==='fault'?'fault':has('sov')?'warn':'');
+  cls('lg',sim.lmLim?'fault':has('drl')||has('ams')?'warn':'');cls('esp',sim.boot>0&&sim.t>1.5?'fault':has('vin')||has('adc')?'warn':'');cls('pca','');
+  $('b_sv').style.opacity=shared?0.35:1;
+  const C=colors;const iw=(i,max)=>1.5+Math.min(9,i/max*9);
+  const wire=(k,col,i,max)=>{const w=$('w_'+k),f=$('fl_'+k);w.setAttribute('stroke',col);w.setAttribute('stroke-width',iw(i,max));f.setAttribute('stroke-width',Math.max(1,iw(i,max)-2));f.style.display=i>0.02?'':'none';f.setAttribute('stroke-dashoffset',-flowOff*Math.min(i,12));f.dataset.i=i;};
+  wire('bat',C.ink,sim.ibat,15);wire('fus',C.ink,sim.ibat,15);wire('sw',C.ink,sim.ibat,15);
+  wire('sv',shared?C.line:C.blue,shared?0:sim.is,15);wire('bus',C.blue,shared?0:sim.is,15);wire('lg',C.orange,shared?sim.is+sim.il:sim.il,1);wire('esp',C.orange,sim.iesp,1);
+  wire('sh',C.blue,shared?sim.is:0,3);$('w_sh').style.display=shared?'':'none';$('w_bus').style.display=shared?'none':'';
+  $('w_div').setAttribute('stroke',C.mute);$('w_div').setAttribute('stroke-width',1);$('w_div').setAttribute('stroke-dasharray','2 4');$('fl_div').style.display='none';
+  for(let k=0;k<NJ;k++){const r=$('sq'+k),i=sim.isv[k];r.setAttribute('fill',sim.stall[k]?C.red:`color-mix(in srgb, ${C.blue} ${Math.round(clamp(i/1.2,0,1)*100)}%, ${C.pan})`);}
+}
+
+/* ---------- scopes ---------- */
+const HIST=600,hist={vb:[],vs:[],vl:[],ib:[],is:[],il:[]};let acc=null,accN=0;
+let colors={};function readColors(){const g=id=>getComputedStyle($(id)).color;colors={ink:g('cInk'),blue:g('cBlue'),orange:g('cOr'),line:g('cLine'),mute:g('cMute'),red:g('cRed'),pan:g('cPan')};}
+function sample(){if(!acc)acc={vb:99,vs:99,vl:99,ib:0,is:0,il:0};acc.vb=Math.min(acc.vb,sim.vbat);acc.vs=Math.min(acc.vs,sim.vsv);acc.vl=Math.min(acc.vl,sim.vl);acc.ib+=sim.ibat;acc.is+=sim.is;acc.il+=sim.iesp*10;accN++;}
+function pushHist(){if(!acc)return;const a=acc;for(const k of['vb','vs','vl'])hist[k].push(a[k]);for(const k of['ib','is','il'])hist[k].push(a[k]/accN);for(const k in hist)if(hist[k].length>HIST)hist[k].shift();acc=null;accN=0;}
+function scope(id,series,unit,minTop){
+  const c=$(id),w=c.clientWidth,h=c.clientHeight;if(!w)return;if(c.width!==w*dpr){c.width=w*dpr;c.height=h*dpr;}const g=c.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,w,h);
+  let top=minTop;for(const[k]of series)for(const v of hist[k])if(v>top)top=v;const step=[0.5,1,2,5,10,20,50].find(s=>top/s<=5)||100;top=Math.ceil(top*1.05/step)*step;
+  const L=36,R=8,T=8,B=22,pw=w-L-R,ph=h-T-B;g.font='12px Inter,sans-serif';g.fillStyle=colors.mute;g.strokeStyle=colors.line;g.lineWidth=1;
+  for(let v=0;v<=top+1e-9;v+=step){const y=T+ph-(v/top)*ph;g.beginPath();g.moveTo(L,Math.round(y)+.5);g.lineTo(w-R,Math.round(y)+.5);g.stroke();g.fillText(v+(v===top?' '+unit:''),2,y+4);}
+  g.fillText('−30 s',L,h-5);g.textAlign='right';g.fillText('now',w-R,h-5);g.textAlign='left';
+  for(const[k,col]of series){const a=hist[k];if(a.length<2)continue;g.strokeStyle=col;g.lineWidth=2;g.beginPath();a.forEach((v,i)=>{const x=L+pw*(1-(a.length-1-i)/(HIST-1)),y=T+ph-(clamp(v,0,top)/top)*ph;i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();}
+}
+
+function capChart(){
+  const c=$('capc'),w=c.clientWidth,h=c.clientHeight;if(!w)return;if(c.width!==w*dpr){c.width=w*dpr;c.height=h*dpr;}const g=c.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,w,h);
+  const pa=Math.max(0.3,sim.pAvg),I=Math.max(0.3,sim.iAvg),cut=cutSoc(I),f=energyWh(1,cut)/(S.cap/1000);
+  const caps=[];for(let c2=500;c2<=10000;c2+=250)caps.push(c2);const rt=caps.map(c2=>f*c2/1000/pa);
+  let top=Math.max(...rt);const step=[0.5,1,2,4,8,16,32].find(s2=>top/s2<=4)||64;top=Math.ceil(top/step)*step;
+  const L=34,R=10,T=8,B=20,pw=w-L-R,ph=h-T-B,X=v=>L+(v-500)/9500*pw,Y=v=>T+ph-v/top*ph;
+  g.font='12px Inter,sans-serif';g.strokeStyle=colors.line;g.fillStyle=colors.mute;g.lineWidth=1;
+  for(let v=0;v<=top+1e-9;v+=step){const y=Math.round(Y(v))+.5;g.beginPath();g.moveTo(L,y);g.lineTo(w-R,y);g.stroke();g.fillText(v+' h',2,y+4);}
+  [1000,4000,7000,10000].forEach(v=>{g.textAlign=v===10000?'right':'center';g.fillText(v>=1000?v/1000+(v===10000?'k mAh':'k'):v,X(v),h-4);});g.textAlign='left';
+  g.strokeStyle=colors.ink;g.lineWidth=2;g.beginPath();caps.forEach((c2,i)=>{i?g.lineTo(X(c2),Y(rt[i])):g.moveTo(X(c2),Y(rt[i]));});g.stroke();
+  const x=X(S.cap),y=Y(f*S.cap/1000/pa);g.fillStyle=colors.red;g.beginPath();g.arc(x,y,5,0,TAU);g.fill();
+  $('capnote').textContent=`${S.cells}S ${S.chem==='lipo'?'LiPo':'Li-ion'}, ${f2(pa,1)} W`;
+}
+
+/* ---------- loop ---------- */
+let last=performance.now(),uiT=0,scT=0,hT=0;
+function frame(now){
+  const dtR=Math.min(0.05,(now-last)/1000);last=now;
+  if(!paused){const n=Math.max(1,Math.ceil(dtR/0.005)),dt=dtR/n;for(let i=0;i<n;i++){step(dt);sample();}}
+  flowOff+=dtR*12;
+  for(const f of document.querySelectorAll('#sch .flow'))f.setAttribute('stroke-dashoffset',-flowOff*Math.min(+(f.dataset.i||0),12)*2);
+  draw(dtR);
+  uiT+=dtR;scT+=dtR;hT+=dtR;
+  if(hT>0.05){hT=0;if(!paused)pushHist();}
+  if(uiT>0.15){uiT=0;readouts();}
+  if(scT>0.1){scT=0;capChart();scope('scV',[['vs',colors.blue],['vl',colors.orange],['vb',colors.ink]],'V',9);scope('scI',[['is',colors.blue],['il',colors.orange],['ib',colors.ink]],'A',5);}
+  requestAnimationFrame(frame);
+}
+readColors();setInterval(readColors,2000);pats();updMass();resetSim(false);buildControls();buildJoints();buildSch();
+setDrive(1);
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
